@@ -6,8 +6,16 @@ import type {
   ToolCallMessagePart,
 } from "@assistant-ui/react";
 
-const API_URL =
+export const API_URL =
   process.env.NEXT_PUBLIC_AGENT_API_URL ?? "http://127.0.0.1:8000";
+export const APPROVAL_EVENT = "agent-approval-request";
+export const APPROVAL_CLEAR_EVENT = "agent-approval-clear";
+
+export type ApprovalRequest = {
+  id: string;
+  tool: string;
+  args: Record<string, unknown>;
+};
 
 type BackendMessage = {
   role: "user" | "assistant";
@@ -37,6 +45,7 @@ type AgentTelemetry = {
 
 type AgentEvent = {
   type: string;
+  id?: string;
   delta?: string;
   step?: number;
   tool?: string;
@@ -229,8 +238,19 @@ export const agentAdapter: ChatModelAdapter = {
             resetTokenClock();
             finishTool(event);
             yield snapshot();
+          } else if (event.type === "approval_request") {
+            const detail: ApprovalRequest = {
+              id: event.id ?? "",
+              tool: event.tool ?? "tool",
+              args: event.args ?? {},
+            };
+            window.dispatchEvent(
+              new CustomEvent(APPROVAL_EVENT, { detail }),
+            );
+            yield snapshot();
           } else if (event.type === "final") {
             resetTokenClock();
+            window.dispatchEvent(new CustomEvent(APPROVAL_CLEAR_EVENT));
             if (event.answer) {
               text = event.answer;
             } else if (event.errors?.length) {
@@ -249,6 +269,7 @@ export const agentAdapter: ChatModelAdapter = {
             };
             return;
           } else if (event.type === "error") {
+            window.dispatchEvent(new CustomEvent(APPROVAL_CLEAR_EVENT));
             throw new Error(event.message ?? "Agent run failed");
           }
         }
