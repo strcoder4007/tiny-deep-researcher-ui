@@ -97,24 +97,46 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
 const formatDuration = (ms: number) =>
   ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
 
+const formatTokens = (n: number) =>
+  n >= 1_000_000
+    ? `${(n / 1_000_000).toFixed(1)}M`
+    : n >= 1000
+      ? `${(n / 1000).toFixed(1)}K`
+      : `${n}`;
+
 const MessageTelemetry: FC = () => {
   const timing = useMessageTiming();
-  if (!timing) return null;
+  const context = useAuiState((s) =>
+    s.message.role === "assistant"
+      ? s.message.metadata?.custom?.context
+      : undefined,
+  ) as { used?: number; total?: number } | undefined;
   const parts: string[] = [];
-  if (timing.firstTokenTime !== undefined) {
+  if (timing?.firstTokenTime !== undefined) {
     parts.push(`TTFT ${formatDuration(timing.firstTokenTime)}`);
   }
-  if (timing.tokensPerSecond !== undefined) {
+  if (timing?.tokensPerSecond !== undefined) {
     parts.push(`${timing.tokensPerSecond.toFixed(1)} tok/s`);
+  }
+  if (context?.used !== undefined && context?.total) {
+    const pct = ((context.used / context.total) * 100).toFixed(1);
+    parts.push(
+      `ctx ${formatTokens(context.used)}/${formatTokens(context.total)} (${pct}%)`,
+    );
   }
   if (!parts.length) return null;
 
   const details: string[] = [];
-  if (timing.tokenCount !== undefined) {
+  if (timing?.tokenCount !== undefined) {
     details.push(`${timing.tokenCount} output tokens`);
   }
-  if (timing.totalStreamTime !== undefined) {
+  if (timing?.totalStreamTime !== undefined) {
     details.push(`total ${formatDuration(timing.totalStreamTime)}`);
+  }
+  if (context?.used !== undefined && context?.total) {
+    details.push(
+      `context ${context.used.toLocaleString()} / ${context.total.toLocaleString()} tokens`,
+    );
   }
   return (
     <span

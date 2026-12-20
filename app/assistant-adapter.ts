@@ -41,6 +41,13 @@ type AgentTelemetry = {
   prompt_tokens?: number;
   llm_elapsed?: number;
   run_elapsed?: number;
+  context_used?: number;
+  context_total?: number;
+};
+
+type ContextUsage = {
+  used: number;
+  total: number;
 };
 
 type AgentEvent = {
@@ -55,6 +62,7 @@ type AgentEvent = {
   answer?: string;
   errors?: string[];
   message?: string;
+  context?: { used?: number; total?: number };
   telemetry?: AgentTelemetry;
 };
 
@@ -85,6 +93,7 @@ export const agentAdapter: ChatModelAdapter = {
     let activeGenerationMs = 0;
     let totalChunks = 0;
     let serverTelemetry: AgentTelemetry | undefined;
+    let serverContext: ContextUsage | undefined;
     const toolParts = new Map<string, ToolCallPart>();
     const openByKey = new Map<string, string[]>();
 
@@ -153,7 +162,12 @@ export const agentAdapter: ChatModelAdapter = {
       totalChunks += 1;
       return {
         content: buildContent(),
-        metadata: { timing: buildTiming(isFinal) },
+        metadata: {
+          timing: buildTiming(isFinal),
+          ...(isFinal && serverContext
+            ? { custom: { context: serverContext } }
+            : {}),
+        },
       };
     };
 
@@ -262,6 +276,15 @@ export const agentAdapter: ChatModelAdapter = {
               text = event.errors.map((err) => `- ${err}`).join("\n");
             }
             serverTelemetry = event.telemetry;
+            const used = event.context?.used ?? serverTelemetry?.context_used;
+            const total = event.context?.total ?? serverTelemetry?.context_total;
+            if (
+              typeof used === "number" &&
+              typeof total === "number" &&
+              total > 0
+            ) {
+              serverContext = { used, total };
+            }
             if (
               firstTokenTime === undefined &&
               serverTelemetry?.ttft !== undefined
