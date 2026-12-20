@@ -69,17 +69,29 @@ export const agentAdapter: ChatModelAdapter = {
 
     let reasoning = "";
     let text = "";
+    let streamedChars = 0;
     let nextToolId = 0;
     let firstTokenTime: number | undefined;
+    let lastTokenAt: number | undefined;
+    let activeGenerationMs = 0;
     let totalChunks = 0;
     let serverTelemetry: AgentTelemetry | undefined;
     const toolParts = new Map<string, ToolCallPart>();
     const openByKey = new Map<string, string[]>();
 
-    const markFirstToken = () => {
+    const markToken = () => {
+      const now = Date.now();
       if (firstTokenTime === undefined) {
-        firstTokenTime = Date.now() - streamStartTime;
+        firstTokenTime = now - streamStartTime;
       }
+      if (lastTokenAt !== undefined) {
+        activeGenerationMs += now - lastTokenAt;
+      }
+      lastTokenAt = now;
+    };
+
+    const resetTokenClock = () => {
+      lastTokenAt = undefined;
     };
 
     const buildContent = (): ThreadAssistantMessagePart[] => {
@@ -93,21 +105,30 @@ export const agentAdapter: ChatModelAdapter = {
     const buildTiming = (isFinal = false): MessageTiming => {
       const now = Date.now();
       const totalStreamTime = Math.max(now - streamStartTime, 1);
-      const contentLength = text.length + reasoning.length;
+      const contentChars =
+        (streamedChars || text.length) + reasoning.length;
       const estimatedTokens =
-        contentLength > 0 ? Math.max(1, Math.ceil(contentLength / 4)) : undefined;
+        contentChars > 0 ? Math.max(1, Math.ceil(contentChars / 4)) : undefined;
+      const serverTokens = serverTelemetry?.output_tokens;
       const tokenCount =
-        serverTelemetry?.output_tokens ??
-        (isFinal ? estimatedTokens : undefined);
-      const generationMs = Math.max(
-        totalStreamTime - (firstTokenTime ?? 0),
-        1,
-      );
+        serverTokens !== undefined && serverTokens > 0
+          ? serverTokens
+          : isFinal
+            ? estimatedTokens
+            : undefined;
+      const generationMs =
+        activeGenerationMs > 0
+          ? activeGenerationMs
+          : Math.max(totalStreamTime - (firstTokenTime ?? 0), 1);
+      const serverTps = serverTelemetry?.tokens_per_second;
       const tokensPerSecond =
-        serverTelemetry?.tokens_per_second ??
-        (isFinal && tokenCount !== undefined
-          ? tokenCount / (generationMs / 1000)
-          : undefined);
+        typeof serverTps === "number" &&
+        Number.isFinite(serverTps) &&
+        serverTps > 0
+          ? serverTps
+          : isFinal && tokenCount !== undefined
+            ? tokenCount / (generationMs / 1000)
+            : undefined;
       return {
         streamStartTime,
         ...(firstTokenTime !== undefined ? { firstTokenTime } : {}),
@@ -193,19 +214,23 @@ export const agentAdapter: ChatModelAdapter = {
 
           if (event.type === "reasoning" && event.delta) {
             reasoning += event.delta;
-            markFirstToken();
+            markToken();
             yield snapshot();
           } else if (event.type === "text" && event.delta) {
             text += event.delta;
-            markFirstToken();
+            streamedChars += event.delta.length;
+            markToken();
             yield snapshot();
           } else if (event.type === "tool_start") {
+            resetTokenClock();
             startTool(event);
             yield snapshot();
           } else if (event.type === "tool_result") {
+            resetTokenClock();
             finishTool(event);
             yield snapshot();
           } else if (event.type === "final") {
+            resetTokenClock();
             if (event.answer) {
               text = event.answer;
             } else if (event.errors?.length) {
