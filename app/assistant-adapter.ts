@@ -232,6 +232,11 @@ export const agentAdapter: ChatModelAdapter = {
             yield snapshot();
           } else if (event.type === "tool_start") {
             resetTokenClock();
+            // Any prose streamed before a tool call was a progress note or a
+            // mis-streamed tool payload, not the final answer; drop it so raw
+            // tool JSON never lingers in the message.
+            text = "";
+            streamedChars = 0;
             startTool(event);
             yield snapshot();
           } else if (event.type === "tool_result") {
