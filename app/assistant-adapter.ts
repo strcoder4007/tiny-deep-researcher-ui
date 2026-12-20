@@ -1,5 +1,6 @@
 import type {
   ChatModelAdapter,
+  MessageTiming,
   ThreadAssistantMessagePart,
   ThreadMessage,
   ToolCallMessagePart,
@@ -25,6 +26,15 @@ const toBackendMessages = (
     return [{ role: message.role, text }];
   });
 
+type AgentTelemetry = {
+  ttft?: number;
+  tokens_per_second?: number;
+  output_tokens?: number;
+  prompt_tokens?: number;
+  llm_elapsed?: number;
+  run_elapsed?: number;
+};
+
 type AgentEvent = {
   type: string;
   delta?: string;
@@ -36,6 +46,7 @@ type AgentEvent = {
   answer?: string;
   errors?: string[];
   message?: string;
+  telemetry?: AgentTelemetry;
 };
 
 type ToolCallPart = ToolCallMessagePart;
@@ -45,6 +56,7 @@ const baseKey = (event: AgentEvent) =>
 
 export const agentAdapter: ChatModelAdapter = {
   async *run({ messages, abortSignal }) {
+    const streamStartTime = Date.now();
     const response = await fetch(`${API_URL}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -58,8 +70,17 @@ export const agentAdapter: ChatModelAdapter = {
     let reasoning = "";
     let text = "";
     let nextToolId = 0;
+    let firstTokenTime: number | undefined;
+    let totalChunks = 0;
+    let serverTelemetry: AgentTelemetry | undefined;
     const toolParts = new Map<string, ToolCallPart>();
     const openByKey = new Map<string, string[]>();
+
+    const markFirstToken = () => {
+      if (firstTokenTime === undefined) {
+        firstTokenTime = Date.now() - streamStartTime;
+      }
+    };
 
     const buildContent = (): ThreadAssistantMessagePart[] => {
       const content: ThreadAssistantMessagePart[] = [];
@@ -67,6 +88,31 @@ export const agentAdapter: ChatModelAdapter = {
       for (const part of toolParts.values()) content.push(part);
       if (text) content.push({ type: "text", text });
       return content;
+    };
+
+    const buildTiming = (): MessageTiming => {
+      const totalStreamTime = Math.max(Date.now() - streamStartTime, 1);
+      return {
+        streamStartTime,
+        ...(firstTokenTime !== undefined ? { firstTokenTime } : {}),
+        totalStreamTime,
+        ...(serverTelemetry?.output_tokens !== undefined
+          ? { tokenCount: serverTelemetry.output_tokens }
+          : {}),
+        ...(serverTelemetry?.tokens_per_second !== undefined
+          ? { tokensPerSecond: serverTelemetry.tokens_per_second }
+          : {}),
+        totalChunks,
+        toolCallCount: toolParts.size,
+      };
+    };
+
+    const snapshot = () => {
+      totalChunks += 1;
+      return {
+        content: buildContent(),
+        metadata: { timing: buildTiming() },
+      };
     };
 
     const startTool = (event: AgentEvent) => {
@@ -135,24 +181,52 @@ export const agentAdapter: ChatModelAdapter = {
 
           if (event.type === "reasoning" && event.delta) {
             reasoning += event.delta;
-            yield { content: buildContent() };
+            markFirstToken();
+            yield snapshot();
           } else if (event.type === "text" && event.delta) {
             text += event.delta;
-            yield { content: buildContent() };
+            markFirstToken();
+            yield snapshot();
           } else if (event.type === "tool_start") {
             startTool(event);
-            yield { content: buildContent() };
+            yield snapshot();
           } else if (event.type === "tool_result") {
             finishTool(event);
-            yield { content: buildContent() };
+            yield snapshot();
           } else if (event.type === "final") {
             if (event.answer) {
               text = event.answer;
             } else if (event.errors?.length) {
               text = event.errors.map((err) => `- ${err}`).join("\n");
             }
+            serverTelemetry = event.telemetry;
+            if (
+              firstTokenTime === undefined &&
+              serverTelemetry?.ttft !== undefined
+            ) {
+              firstTokenTime = serverTelemetry.ttft * 1000;
+            }
+            if (
+              serverTelemetry &&
+              serverTelemetry.output_tokens === undefined
+            ) {
+              const estimatedTokens = Math.max(
+                1,
+                Math.ceil((text.length + reasoning.length) / 4),
+              );
+              const elapsedMs = Math.max(Date.now() - streamStartTime, 1);
+              const generationMs = Math.max(
+                elapsedMs - (firstTokenTime ?? 0),
+                1,
+              );
+              serverTelemetry = {
+                ...serverTelemetry,
+                output_tokens: estimatedTokens,
+                tokens_per_second: estimatedTokens / (generationMs / 1000),
+              };
+            }
             yield {
-              content: buildContent(),
+              ...snapshot(),
               status: { type: "complete", reason: "stop" },
             };
             return;

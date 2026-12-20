@@ -32,6 +32,7 @@ import {
   ThreadPrimitive,
   type ToolCallMessagePartComponent,
   useAuiState,
+  useMessageTiming,
 } from "@assistant-ui/react";
 import {
   ArrowDownIcon,
@@ -92,6 +93,39 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
   timing?.completedAt === undefined
     ? undefined
     : Math.round((timing.completedAt - timing.startedAt) / 1000);
+
+const formatDuration = (ms: number) =>
+  ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
+
+const MessageTelemetry: FC = () => {
+  const timing = useMessageTiming();
+  if (!timing) return null;
+  const parts: string[] = [];
+  if (timing.firstTokenTime !== undefined) {
+    parts.push(`TTFT ${formatDuration(timing.firstTokenTime)}`);
+  }
+  if (timing.tokensPerSecond !== undefined) {
+    parts.push(`${timing.tokensPerSecond.toFixed(1)} tok/s`);
+  }
+  if (!parts.length) return null;
+
+  const details: string[] = [];
+  if (timing.tokenCount !== undefined) {
+    details.push(`${timing.tokenCount} output tokens`);
+  }
+  if (timing.totalStreamTime !== undefined) {
+    details.push(`total ${formatDuration(timing.totalStreamTime)}`);
+  }
+  return (
+    <span
+      data-slot="aui_message-telemetry"
+      title={details.join(" · ") || undefined}
+      className="aui-message-telemetry text-muted-foreground ms-1 font-mono text-xs tabular-nums"
+    >
+      {parts.join(" · ")}
+    </span>
+  );
+};
 
 /**
  * Optional component overrides for the thread. `AssistantMessage` and
@@ -601,6 +635,7 @@ const AssistantMessage: FC = () => {
       >
         <BranchPicker />
         <AssistantActionBar />
+        <MessageTelemetry />
       </div>
     </MessagePrimitive.Root>
   );
