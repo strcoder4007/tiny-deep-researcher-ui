@@ -90,28 +90,40 @@ export const agentAdapter: ChatModelAdapter = {
       return content;
     };
 
-    const buildTiming = (): MessageTiming => {
-      const totalStreamTime = Math.max(Date.now() - streamStartTime, 1);
+    const buildTiming = (isFinal = false): MessageTiming => {
+      const now = Date.now();
+      const totalStreamTime = Math.max(now - streamStartTime, 1);
+      const contentLength = text.length + reasoning.length;
+      const estimatedTokens =
+        contentLength > 0 ? Math.max(1, Math.ceil(contentLength / 4)) : undefined;
+      const tokenCount =
+        serverTelemetry?.output_tokens ??
+        (isFinal ? estimatedTokens : undefined);
+      const generationMs = Math.max(
+        totalStreamTime - (firstTokenTime ?? 0),
+        1,
+      );
+      const tokensPerSecond =
+        serverTelemetry?.tokens_per_second ??
+        (isFinal && tokenCount !== undefined
+          ? tokenCount / (generationMs / 1000)
+          : undefined);
       return {
         streamStartTime,
         ...(firstTokenTime !== undefined ? { firstTokenTime } : {}),
         totalStreamTime,
-        ...(serverTelemetry?.output_tokens !== undefined
-          ? { tokenCount: serverTelemetry.output_tokens }
-          : {}),
-        ...(serverTelemetry?.tokens_per_second !== undefined
-          ? { tokensPerSecond: serverTelemetry.tokens_per_second }
-          : {}),
+        ...(tokenCount !== undefined ? { tokenCount } : {}),
+        ...(tokensPerSecond !== undefined ? { tokensPerSecond } : {}),
         totalChunks,
         toolCallCount: toolParts.size,
       };
     };
 
-    const snapshot = () => {
+    const snapshot = (isFinal = false) => {
       totalChunks += 1;
       return {
         content: buildContent(),
-        metadata: { timing: buildTiming() },
+        metadata: { timing: buildTiming(isFinal) },
       };
     };
 
@@ -206,27 +218,8 @@ export const agentAdapter: ChatModelAdapter = {
             ) {
               firstTokenTime = serverTelemetry.ttft * 1000;
             }
-            if (
-              serverTelemetry &&
-              serverTelemetry.output_tokens === undefined
-            ) {
-              const estimatedTokens = Math.max(
-                1,
-                Math.ceil((text.length + reasoning.length) / 4),
-              );
-              const elapsedMs = Math.max(Date.now() - streamStartTime, 1);
-              const generationMs = Math.max(
-                elapsedMs - (firstTokenTime ?? 0),
-                1,
-              );
-              serverTelemetry = {
-                ...serverTelemetry,
-                output_tokens: estimatedTokens,
-                tokens_per_second: estimatedTokens / (generationMs / 1000),
-              };
-            }
             yield {
-              ...snapshot(),
+              ...snapshot(true),
               status: { type: "complete", reason: "stop" },
             };
             return;
